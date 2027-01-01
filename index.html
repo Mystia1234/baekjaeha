@@ -555,7 +555,15 @@ async function falJson(url,key,body){
  if(!res.ok)throw new Error("fal 오류 "+res.status+": "+JSON.stringify(data.detail||data).slice(0,150));
  return data;
 }
+async function falUpload(blob,key,name){
+ const type=blob.type||(name.endsWith(".mp4")?"video/mp4":"image/jpeg");
+ const t=await falJson("https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3",key,{content_type:type,file_name:name});
+ const r=await fetch(t.upload_url,{method:"PUT",headers:{"Content-Type":type},body:blob});
+ if(!r.ok)throw new Error("업로드 오류 "+r.status);
+ return t.file_url;
+}
 async function makeDance(img,text){
+ let step="그림 검사";
  const say=(t,keep=false)=>addMessage("assistant",t,clock(),keep);
  const key=localStorage.getItem(FAL_KEY);
  if(!key||!config.apiKey)return say("춤 영상은 ☻ API 키 탭에 OpenAI 키랑 fal 키 둘 다 넣어야 돼.");
@@ -566,7 +574,11 @@ async function makeDance(img,text){
   if(danceFile.size>20*1024*1024)throw new Error("춤 영상은 20MB 이하로 줄여 줘.");
   const why=await checkDance(img,text,await danceFrames(danceFile));
   if(why){say("검사에서 막혔어: "+why,true);return;}
-  const q=await falJson(FAL_URL,key,{image_url:img,video_url:await toDataUrl(danceFile),character_orientation:"video",keep_original_sound:true,enable_safety_checker:true,prompt:"The cartoon character performs the dance from the reference video, keeping the original art style of the image. Fully clothed."});
+  step="파일 업로드";
+  const imageUrl=await falUpload(await (await fetch(img)).blob(),key,"character.jpg"),videoUrl=await falUpload(danceFile,key,"dance.mp4");
+  step="생성 요청";
+  const q=await falJson(FAL_URL,key,{image_url:imageUrl,video_url:videoUrl,character_orientation:"video",keep_original_sound:true,enable_safety_checker:true,prompt:"The cartoon character performs the dance from the reference video, keeping the original art style of the image. Fully clothed."});
+  step="생성 대기";
   let done=false;
   for(let n=0;n<180&&!done;n++){await sleep(5000);done=(await falJson(q.status_url,key)).status==="COMPLETED";}
   if(!done)throw new Error("너무 오래 걸려. fal 대시보드에서 확인해 봐.");
@@ -575,7 +587,7 @@ async function makeDance(img,text){
   let url=out.video.url;try{url=URL.createObjectURL(await (await fetch(url)).blob());}catch(e){}
   say("야 다 됨ㅋ",true);
   videoMap.set(history[history.length-1].id,url);addVideoEl(url);
- }catch(e){say("영상 실패: "+e.message);}
+ }catch(e){say("영상 실패("+step+"): "+e.message);}
  finally{videoBusy=false;}
 }
 async function sendMessage(text){

@@ -557,10 +557,20 @@ async function falJson(url,key,body){
 }
 async function falUpload(blob,key,name){
  const type=blob.type||(name.endsWith(".mp4")?"video/mp4":"image/jpeg");
- const t=await falJson("https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3",key,{content_type:type,file_name:name});
- const r=await fetch(t.upload_url,{method:"PUT",headers:{"Content-Type":type},body:blob});
- if(!r.ok)throw new Error("업로드 오류 "+r.status);
- return t.file_url;
+ const errs=[];let at="";
+ const send=async(url,opt)=>{at=new URL(url).host;const r=await fetch(url,opt);if(!r.ok)throw new Error(r.status+" "+(await r.text()).slice(0,80));return r;};
+ const auth={"Authorization":"Key "+key,"Content-Type":"application/json"};
+ try{
+  const t=await (await send("https://rest.fal.ai/storage/auth/token?storage_type=fal-cdn-v3",{method:"POST",headers:auth,body:"{}"})).json();
+  const up=await (await send((t.base_url||"https://v3.fal.media")+"/files/upload",{method:"POST",headers:{"Authorization":t.token_type+" "+t.token,"Content-Type":type,"X-Fal-File-Name":name},body:blob})).json();
+  return up.access_url;
+ }catch(e){errs.push(at+" "+e.message);}
+ try{
+  const t=await (await send("https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3",{method:"POST",headers:auth,body:JSON.stringify({content_type:type,file_name:name})})).json();
+  await send(t.upload_url,{method:"PUT",headers:{"Content-Type":type},body:blob});
+  return t.file_url;
+ }catch(e){errs.push(at+" "+e.message);}
+ throw new Error(errs.join(" / "));
 }
 async function makeDance(img,text){
  let step="그림 검사";

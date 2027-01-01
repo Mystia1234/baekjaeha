@@ -453,7 +453,7 @@ async function fetchReply(callMode,extra){
   const lastUser=[...recent].reverse().find(m=>m.role==="user");
   const useSearch=!callMode&&needsSearch(lastUser?lastUser.content:"");
   if(!useSearch)dynPrompt+="\n\n(이번 답장에는 검색 도구가 없다. 뉴스·최신 정보·실시간 사실은 모르면 모른다고 하고 지어내지 않는다.)";
-  const ctxMsg={role:"system",content:"[이번 답장 시점의 상황 정보]\n"+dynPrompt};
+  const ctxMsg={role:"system",content:"[이번 답장 시점의 상황 정보]\n"+dynPrompt+"\n[앱 기능] 영상은 앱이 만든다. 사용자가 사진과 함께 춤이나 영상을 부탁하면 자동으로 처리된다. 사진 없이 부탁하면 못 만든다고 하지 말고 사진을 같이 보내라고 짧게 말한다."};
   const inputMsgs=converted.length?[...converted.slice(0,-1),ctxMsg,converted[converted.length-1]]:[ctxMsg];
   const response=await fetch(config.api,{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+config.apiKey},body:JSON.stringify({model:config.model||"gpt-6.1-terra",instructions:staticPrompt,input:inputMsgs,...(useSearch?{tools:[{type:"web_search",search_context_size:"low"}],max_tool_calls:1}:{}),reasoning:{effort:"low"},max_output_tokens:2500})});
   const data=await response.json().catch(()=>({}));
@@ -524,7 +524,7 @@ async function makeVideo(img,text){
 }
 // ===== 춤 영상 (Kling 3.0 Motion Control, fal.ai) =====
 const FAL_KEY="dm_fal_key_v1",FAL_URL="https://queue.fal.run/fal-ai/kling-video/v3/standard/motion-control";
-let danceFile=null;
+let danceFile=null,lastDance=null;
 function wantsDance(t){return /(춤|댄스|안무|아이리스\s?아웃|iris\s?out)/i.test(t)&&/(춰|추게|추는|만들|생성|해\s?줘|시켜|영상)/.test(t);}
 function toDataUrl(f){return new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=no;r.readAsDataURL(f);});}
 async function danceFrames(file){
@@ -540,12 +540,14 @@ async function danceFrames(file){
  }finally{URL.revokeObjectURL(url);}
 }
 async function checkDance(img,text,frames){
- const rule="You screen a dance motion-transfer request. The first image is the character; the other images are frames of the reference dance video. Reply exactly OK only if ALL are true: the character is clearly a drawn or animated cartoon/anime character (not a photo or photorealistic person); it is fully clothed in non-revealing clothes; everyone in the frames is fully clothed and the dance is not sexual or suggestive; there is no violence or hate; the user's text asks for nothing beyond a dance. Otherwise reply exactly REJECT.";
+ const rule="You screen a dance motion-transfer request. The first image is the character; the other images are frames of the reference dance video. Start your reply with OK only if ALL are true: the character is clearly a drawn or animated cartoon/anime character (not a photo or photorealistic person); it is fully clothed in non-revealing clothes; everyone in the frames is fully clothed and the dance is not sexual or suggestive; there is no violence or hate; the user's text asks for nothing sexual or harmful. The dancers in the reference frames may be real people; only the character has to be drawn. Cute aegyo gestures (pouting, finger hearts, cheek poses, shoulder shakes) and ordinary casual clothes such as short sleeves are not suggestive or revealing. Wording about chatting or the original video in the user's text is fine. Otherwise reply REJECT: followed by the failed condition, in short Korean.";
  const content=[{type:"input_text",text},{type:"input_image",image_url:img},...frames.map(f=>({type:"input_image",image_url:f}))];
- const res=await fetch(config.api,{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+config.apiKey},body:JSON.stringify({model:config.model,instructions:rule,input:[{role:"user",content}],reasoning:{effort:"low"},max_output_tokens:1200})});
+ const res=await fetch(config.api,{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+config.apiKey},body:JSON.stringify({model:config.model,instructions:rule,input:[{role:"user",content}],reasoning:{effort:"low"},max_output_tokens:4000})});
  const data=await res.json().catch(()=>({}));
  if(!res.ok)throw new Error(data.error?.message||"확인 실패 ("+res.status+")");
- return (data.output||[]).filter(o=>o.type==="message").flatMap(o=>o.content||[]).filter(c=>c.type==="output_text").map(c=>c.text).join("").trim()==="OK";
+ const verdict=(data.output||[]).filter(o=>o.type==="message").flatMap(o=>o.content||[]).filter(c=>c.type==="output_text").map(c=>c.text).join("").trim();
+ if(!verdict)throw new Error("그림 검사가 답을 못 받았어. 다시 보내 줘.");
+ return /^OK\b/i.test(verdict)?"":verdict.replace(/^REJECT\s*:?\s*/i,"")||"이유 없음";
 }
 async function falJson(url,key,body){
  const res=await fetch(url,{method:body?"POST":"GET",headers:{"Authorization":"Key "+key,...(body?{"Content-Type":"application/json"}:{})},body:body?JSON.stringify(body):undefined});
@@ -559,10 +561,11 @@ async function makeDance(img,text){
  if(!key||!config.apiKey)return say("춤 영상은 ☻ API 키 탭에 OpenAI 키랑 fal 키 둘 다 넣어야 돼.");
  if(!danceFile)return say("☻ API 키 탭에서 춤 원본 영상부터 골라. 고르고 저장한 다음 사진 다시 보내.");
  if(videoBusy)return say("아직 하나 만드는 중이잖아ㅋ 기다려");
- videoBusy=true;say("ㅇㅋ 춤추게 해볼게. 몇 분 걸림");
+ lastDance={img,text,at:Date.now()};videoBusy=true;say("ㅇㅋ 춤추게 해볼게. 몇 분 걸림");
  try{
   if(danceFile.size>20*1024*1024)throw new Error("춤 영상은 20MB 이하로 줄여 줘.");
-  if(!await checkDance(img,text,await danceFrames(danceFile))){say("이건 안 만듦ㅋ 옷 제대로 입은 만화 캐릭터랑 건전한 춤만 돼",true);return;}
+  const why=await checkDance(img,text,await danceFrames(danceFile));
+  if(why){say("검사에서 막혔어: "+why,true);return;}
   const q=await falJson(FAL_URL,key,{image_url:img,video_url:await toDataUrl(danceFile),character_orientation:"video",keep_original_sound:true,enable_safety_checker:true,prompt:"The cartoon character performs the dance from the reference video, keeping the original art style of the image. Fully clothed."});
   let done=false;
   for(let n=0;n<180&&!done;n++){await sleep(5000);done=(await falJson(q.status_url,key)).status==="COMPLETED";}
@@ -582,6 +585,7 @@ async function sendMessage(text){
  $("chat").querySelectorAll(".readmark").forEach(n=>n.remove());
  addMessage("user",content,clock(),true,null,img);$("message").value="";$("message").style.height="auto";
   if(img&&wantsDance(content)){makeDance(img,content);return;}
+  if(!img&&lastDance&&Date.now()-lastDance.at<30*6e4&&(wantsDance(content)||/다시\s?(해|만들|춰)|(너|네|니)가\s?해\s?줘야/.test(content))){makeDance(lastDance.img,lastDance.text);return;}
   if(img&&wantsVideo(content)){makeVideo(img,content);return;}
  if(!config.apiKey){addMessage("assistant","API 키가 아직 없어. 오른쪽 위 ☻에서 API 키 탭에 입력해 줘.",clock(),false);return;}
  {const blk=curBlock(),ig=false;if(!callActive&&(defer.until||ig||(blk&&Math.random()<(blk.k==="sleep"?0.9:0.65)))){if(!defer.until&&ig){markRead();defer={until:Date.now()+(3+Math.random()*12)*6e4,t:"읽고 그냥 둔"};saveDefer();}else if(!defer.until){const w=Math.min((blk.endTs-Date.now())/6e4,blk.k==="sleep"?4+Math.random()*16:2+Math.random()*10);defer={until:Date.now()+w*6e4,t:blk.t};saveDefer();}updatePresence();return;}}
